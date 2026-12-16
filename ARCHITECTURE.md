@@ -64,7 +64,7 @@ Règles de layout :
 |---|---|---|
 | `TODO_DB_PATH` | `todo.db` (relatif au répertoire courant) | Chemin du fichier SQLite (AC5). Le fichier est créé s'il n'existe pas. Le répertoire parent doit exister. |
 | `TODO_HOST` | `127.0.0.1` | Adresse d'écoute |
-| `TODO_PORT` | `8000` | Port d'écoute. `0` choisit un port éphémère (utilisé par les tests). |
+| `TODO_PORT` | `8000` | Port d'écoute TCP, entier de `0` à `65535`. `0` choisit un port éphémère (utilisé par les tests). Voir « Configurer le port du serveur ». |
 
 Au démarrage, une fois le socket lié, le serveur écrit **sur stdout, en première ligne, puis vide le tampon (flush)** :
 
@@ -73,6 +73,41 @@ Listening on http://<host>:<port>
 ```
 
 `<port>` est le port réellement lié (utile avec `TODO_PORT=0`). Le serveur s'arrête proprement sur `SIGTERM` et `SIGINT` (`KeyboardInterrupt`).
+
+### Configurer le port du serveur
+
+Le port se configure **uniquement par la variable d'environnement `TODO_PORT`**, lue une fois au démarrage par `app/config.py`. Il n'y a ni argument de ligne de commande ni fichier de configuration (D11). Pour changer de port, il faut redémarrer le processus.
+
+Exemples de lancement, depuis la racine du dépôt :
+
+```sh
+# Port par défaut : http://127.0.0.1:8000
+python3 -m app
+
+# Port 8080
+TODO_PORT=8080 python3 -m app
+
+# Port 9000 avec une base dédiée
+TODO_PORT=9000 TODO_DB_PATH=/tmp/todo-dev.db python3 -m app
+
+# Port éphémère choisi par l'OS (tests) : le port réel est lu sur stdout
+TODO_PORT=0 python3 -m app
+# -> Listening on http://127.0.0.1:54321
+```
+
+Règles de validation de `TODO_PORT`, appliquées par `config.py` **avant** l'ouverture de la base et du socket :
+
+| Valeur | Comportement |
+|---|---|
+| absente ou chaîne vide | défaut `8000` |
+| entier décimal de `0` à `65535` (espaces de début et de fin tolérés) | utilisé tel quel. `0` donne un port éphémère. |
+| non entière (`abc`, `80.5`, `0x50`), négative, ou supérieure à `65535` | message `invalid TODO_PORT: <valeur>` sur stderr, **code de sortie `2`**, rien sur stdout |
+| port déjà occupé ou non autorisé (`OSError` au `bind`, par exemple `< 1024` sans privilèges) | message `cannot listen on <host>:<port>: <raison>` sur stderr, **code de sortie `1`**, rien sur stdout |
+
+- `app/config.py` expose `load_config(environ: Mapping[str, str]) -> Config`, avec un `Config(host: str, port: int, db_path: str)` immuable. Cette fonction est pure : elle lève `ValueError` si une valeur est invalide, et c'est `__main__.py` qui la convertit en sortie `2`. Elle est testable unitairement sans démarrer de serveur.
+- `TODO_HOST` n'est pas validé au-delà de ce que fait `bind`. Une adresse invalide donne le cas `OSError` (code `1`).
+- Les tests d'acceptation utilisent **toujours** `TODO_PORT=0` et ne codent jamais un port fixe en dur. Cela évite les conflits entre tests parallèles ou avec un serveur de développement déjà lancé.
+- Un test unitaire couvre `load_config` : défaut `8000`, `"8080"` → `8080`, `"0"` → `0`, puis `"abc"`, `"-1"` et `"65536"` → `ValueError`. Un test d'acceptation vérifie qu'avec `TODO_PORT=abc` le processus sort avec le code `2` et n'écrit rien sur stdout.
 
 `app/server.py` expose aussi `make_server(host: str, port: int, db_path: str) -> ThreadingHTTPServer` pour les tests en processus.
 
@@ -181,4 +216,5 @@ Il n'y a ni authentification ni multi-utilisateur (Q1). L'application est prévu
 - **D8 — Le serveur est la seule autorité de validation**. Pas de `required` ni `maxlength` côté client, et l'UI affiche le message `error` du serveur (AC1).
 - **D9 — Démarrage observable** : la première ligne stdout est `Listening on http://<host>:<port>`, et `TODO_PORT=0` donne un port éphémère. *Raison* : les tests d'acceptation de bout en bout en sous-processus couvrent aussi la variable d'environnement et le redémarrage (AC5).
 - **D10 — Posture de sécurité locale** : écoute sur `127.0.0.1` par défaut, SQL paramétré, `textContent` et CSP stricte sans script inline, `nosniff`, `Content-Type: application/json` exigé (`415`), aucun CORS, corps limité à 16 KiB (`413`).
-- **D11 — Reporté** : authentification, multi-utilisateur, validation de l'en-tête `Host` (DNS rebinding), édition du titre, migrations de schéma. Chacun exigera un nouvel ADR.
+- **D11 — Port configuré par `TODO_PORT` uniquement** (défaut `8000`, plage `0`–`65535`, `0` = port éphémère). Une valeur invalide donne un message sur stderr et le code de sortie `2`. Un échec du `bind` donne le code `1`. Il n'y a ni option CLI ni fichier de configuration. *Raison* : une seule source de configuration, cohérente avec `TODO_DB_PATH` et `TODO_HOST`, triviale à injecter depuis les tests en sous-processus, et un échec immédiat et explicite plutôt qu'un repli silencieux sur le port par défaut.
+- **D12 — Reporté** : authentification, multi-utilisateur, validation de l'en-tête `Host` (DNS rebinding), édition du titre, migrations de schéma. Chacun exigera un nouvel ADR.
