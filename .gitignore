@@ -1,2 +1,5 @@
 .asac-state/
 asac.vars.yaml
+*.db
+*.sqlite3
+__pycache__/
